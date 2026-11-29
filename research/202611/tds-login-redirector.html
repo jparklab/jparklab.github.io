@@ -407,43 +407,86 @@ login usually fails</td>
 <h3 id="options-considered">5.2 Options considered</h3>
 <table>
 <colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
 </colgroup>
 <thead>
 <tr>
 <th>Option</th>
+<th>How it would work</th>
 <th>Verdict</th>
+<th>Reason</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Client sets <code>Server SPN</code> to the redirector’s SPN, and all
-backends share one gMSA</td>
-<td>Rejected: requires client changes, and it’s <em>unverified</em>
-whether drivers apply the override after a redirect</td>
+<td>Client-side SPN override</td>
+<td>Clients set <code>Server SPN</code> to the redirector’s SPN. All
+backends run as one gMSA that owns that SPN, so the same ticket decrypts
+on any backend</td>
+<td>Not selected</td>
+<td>Every client’s connection string would have to change, and clients
+can’t be changed easily. It’s also <em>unverified</em> whether drivers
+apply the override to the routed connection or rebuild the SPN from
+AlternateServer</td>
 </tr>
 <tr>
-<td>A marker SPN that clients set explicitly. The redirector reads
-<code>sname</code> from the AP-REQ ticket, which is not encrypted, and
-redirects only marked clients</td>
-<td>Rejected: requires client changes</td>
+<td>Marker SPN</td>
+<td>Clients set a distinctive SPN that no client would build by itself.
+The redirector reads <code>sname</code> from the AP-REQ ticket, which is
+not encrypted, and redirects only clients that carry the marker</td>
+<td>Not selected</td>
+<td>It also needs every client to set an explicit SPN. It shows that a
+client set an SPN, not that its driver keeps using it after the
+redirect, so a driver allowlist would still be needed</td>
 </tr>
 <tr>
 <td>PTR records converging on one name</td>
-<td>Rejected: fragile, and depends on the driver and on
-<code>krb5.conf</code></td>
+<td>Every backend IP reverse-resolves to one shared name on one port, so
+canonicalising clients request a single shared SPN</td>
+<td>Not selected</td>
+<td>Only clients that canonicalise through reverse DNS behave this way
+(MIT with <code>rdns = true</code>). Windows SNI and drivers that build
+the full principal themselves ignore PTR records. A
+<code>krb5.conf</code> change breaks it silently</td>
 </tr>
 <tr>
-<td>Relay Kerberos clients through the redirector</td>
-<td>Rejected as the main path: with Kerberos-only clients it relays
-everything. Kept as a fallback for drivers that can’t follow a
-redirect</td>
+<td>Route by IP and port</td>
+<td>AlternateServer carries the backend IP</td>
+<td>Not selected</td>
+<td>The SPN becomes an IP or whatever the reverse lookup returns. AD
+doesn’t match IP SPNs by default. Windows falls back to NTLM without any
+error; Linux logins fail. TLS certificates would also need IP SANs for
+addresses that keep changing</td>
 </tr>
 <tr>
-<td><strong>A pool of pre-registered names</strong></td>
-<td><strong>Chosen.</strong> Clients need no changes and use their
-default SPN logic</td>
+<td>Rely on NTLM fallback</td>
+<td>Let Windows Negotiate drop to NTLM when the SPN doesn’t match</td>
+<td>Not selected</td>
+<td>It gives up Kerberos without any error. It fails for Linux clients
+and in domains that restrict NTLM</td>
+</tr>
+<tr>
+<td>Relay Kerberos clients</td>
+<td>The redirector logs in to a backend on the client’s behalf and
+passes bytes both ways. The ticket for the redirector’s SPN decrypts
+because the backends share its gMSA</td>
+<td>Not selected as the main path; kept as a fallback</td>
+<td>All clients use Kerberos, so every connection would be relayed and
+the data plane would go back through the proxy. It also forces Extended
+Protection to Off or Allowed. Still useful for drivers that can’t follow
+a redirect</td>
+</tr>
+<tr>
+<td><strong>Pre-registered name pool</strong></td>
+<td>A fixed set of backend names whose SPNs are registered on a shared
+gMSA in advance. The autoscaler leases names to instances</td>
+<td><strong>Selected</strong></td>
+<td>Clients need no changes and use their default SPN logic. This is the
+documented Always On read-only routing setup. Scale-up needs no AD
+writes. Extended Protection can stay Required</td>
 </tr>
 </tbody>
 </table>
