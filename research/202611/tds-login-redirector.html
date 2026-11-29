@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme" content="jp-sheet">
+<title>A Login-Time Redirector for Read-Only SQL Server Backends</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Long-form report: same tokens and fonts as sheet.css, laid out per
+   skills/research/references/report-html-style.md */
+:root{
+  color-scheme:light;
+  --bg:#ffffff; --paper:#ffffff; --ink:#1b1d21; --muted:#6b7078; --faint:#9aa0a8;
+  --line:#1b1d21; --rule:#d9dce1; --zebra:#f5f6f8; --box:#e8eef7; --boxline:#5b7fb3;
+  --blue:#1f5fbf; --red:#c62828; --amber:#9a5b00;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.6 "IBM Plex Sans",system-ui,sans-serif;padding:16px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font:12.5px "IBM Plex Mono",ui-monospace,monospace;background:var(--zebra);padding:1px 4px}
+pre code{display:block;padding:10px 12px;overflow-x:auto}
+
+/* double frame: outer border, inner sheet */
+.frame{max-width:1000px;margin:0 auto;border:1px solid var(--line);padding:10px}
+.sheet{border:1px solid var(--line);padding:32px 40px}
+
+header h1{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 6px}
+.byline{font:11.5px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:22px}
+
+/* contents box */
+nav#TOC{border:1.5px solid var(--line);padding:10px 16px;margin-bottom:22px}
+nav#TOC:before{content:"Contents";display:block;font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:6px}
+nav#TOC ul{list-style:none;margin:0;padding:0;columns:2;column-gap:28px}
+nav#TOC li{padding:2px 0;break-inside:avoid}
+nav#TOC a{color:var(--ink)}
+
+/* executive summary: the only box in the body */
+.summary{background:var(--box);border:1.5px solid var(--boxline);padding:12px 18px;margin-bottom:8px}
+.summary p:first-child{margin-top:0}
+.summary>:last-child{margin-bottom:0}
+
+h2{font-size:19px;font-weight:600;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+h3{font-size:15.5px;font-weight:600;margin:24px 0 8px}
+h4{font-size:14px;font-weight:600;margin:18px 0 6px}
+hr{border:0;border-top:1px solid var(--rule);margin:24px 0}
+blockquote{margin:12px 0;padding:2px 14px;border-left:3px solid var(--rule);color:var(--muted)}
+
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:13px;display:block;overflow-x:auto}
+th{background:var(--ink);color:var(--paper);font-weight:500;text-align:left;padding:6px 9px;border:1px solid var(--ink)}
+th code{background:rgba(255,255,255,.16);color:inherit}
+td{padding:6px 9px;border:1px solid var(--rule);vertical-align:top}
+tbody tr:nth-child(even){background:var(--zebra)}
+
+sup{line-height:0;font:10.5px "IBM Plex Mono",monospace}
+
+/* sources */
+#sources+ol{font-size:12.5px;padding-left:26px}
+#sources+ol li{padding:2px 0}
+.dom{font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-left:6px}
+
+/* title block */
+.tb{display:grid;grid-template-columns:2fr 1fr 1fr;border:1.5px solid var(--line);margin-top:36px}
+.tb>div{padding:6px 10px}
+.tb>div+div{border-left:1.5px solid var(--line)}
+.tb .k{display:block;font:10px "IBM Plex Mono",monospace;color:var(--muted)}
+.tb .v{font-weight:600}
+
+@media (max-width:720px){
+  body{padding:8px}
+  .frame{padding:6px}
+  .sheet{padding:18px 16px}
+  header h1{font-size:21px}
+  nav#TOC ul{columns:1}
+  .tb{grid-template-columns:1fr}
+  .tb>div+div{border-left:0;border-top:1.5px solid var(--line)}
+}
+</style>
+</head>
+<body>
+<div class="frame"><div class="sheet">
+<header>
+<h1>A Login-Time Redirector for Read-Only SQL Server Backends</h1>
+<div class="byline">Research report · reviewed 2026-11-29</div>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#how-login-time-redirection-works"
+id="toc-how-login-time-redirection-works">1. How Login-Time Redirection
+Works</a></li>
+<li><a href="#what-redirection-cannot-do"
+id="toc-what-redirection-cannot-do">2. What Redirection Cannot
+Do</a></li>
+<li><a href="#holding-logins-while-backends-scale"
+id="toc-holding-logins-while-backends-scale">3. Holding Logins While
+Backends Scale</a></li>
+<li><a href="#failing-with-a-retryable-error"
+id="toc-failing-with-a-retryable-error">4. Failing With a Retryable
+Error</a></li>
+<li><a href="#kerberos-through-a-redirect"
+id="toc-kerberos-through-a-redirect">5. Kerberos Through a
+Redirect</a></li>
+<li><a href="#the-name-pool" id="toc-the-name-pool">6. The Name
+Pool</a></li>
+<li><a href="#clients-that-cant-follow-a-redirect"
+id="toc-clients-that-cant-follow-a-redirect">7. Clients That Can’t
+Follow a Redirect</a></li>
+<li><a href="#tests-before-building" id="toc-tests-before-building">8.
+Tests Before Building</a></li>
+</ul>
+</nav>
+<div class="summary">
+<p><strong>Summary.</strong> A proxy can balance clients across
+read-only SQL Server backends without carrying their query traffic. It
+answers each new connection’s login with a TDS Routing ENVCHANGE that
+names a backend, and the client reconnects there directly. Always On
+read-only routing and Azure SQL’s Redirect policy already work this way.
+Two facts drive the design. First, routing happens only at login, so
+balance is per physical connection and pooled connections keep their
+placement. Second, every client uses Kerberos, so the redirector must
+route to <strong>stable backend names whose SPNs are registered in
+advance</strong>. It cannot route to IPs or to names created on the fly.
+The redirector completes Kerberos itself with its own keytab. It can
+hold a login while the autoscaler brings a backend up, and it fails with
+a transient error number when it can’t wait any longer.</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Question</th>
+<th>Answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Can the proxy stay out of the data plane?</td>
+<td>Yes. It handles PRELOGIN, TLS and LOGIN7, then answers with LOGINACK
++ Routing ENVCHANGE + DONE</td>
+</tr>
+<tr>
+<td>Can it hold a login until a backend is ready?</td>
+<td>Yes, within the client’s login timeout (typically 15–30 s). Not long
+enough for a cold start</td>
+</tr>
+<tr>
+<td>Can it detect clients that can’t follow a redirect?</td>
+<td>Only by inference: TDS ≥ 7.4, ReadOnly intent, and a driver
+allowlist</td>
+</tr>
+<tr>
+<td>Can it route to an IP and port?</td>
+<td>The protocol allows it, but Kerberos breaks. Route by stable
+FQDN</td>
+</tr>
+<tr>
+<td>Can it make clients reuse its SPN?</td>
+<td>Not through the protocol. Only through a client-side
+<code>Server SPN</code> setting, which isn’t possible here</td>
+</tr>
+<tr>
+<td>What carries Kerberos for an autoscaled fleet?</td>
+<td>A fixed pool of names, one shared gMSA owning their SPNs, and
+correct A records (and PTR records, if any exist)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>What this rests on.</strong> This report records a design
+discussion held on 2026-11-28 and 2026-11-29. Its claims come from the
+MS-TDS specification as remembered, Kerberos behaviour, and the
+project’s earlier notes on login routing. <strong>Nothing here was built
+or tested.</strong> Driver-specific behaviour, marked
+<em>unverified</em>, is the main risk. Section 8 lists the tests that
+settle it.</p>
+</div>
+<h2 id="how-login-time-redirection-works">1. How Login-Time Redirection
+Works</h2>
+<pre><code>Client ──(1) PRELOGIN / TLS / LOGIN7 ──▶ Redirector (:1433)
+       ◀─(2) SSPI(AP-REP) + LOGINACK + ENVCHANGE(Routing) + DONE
+       ──(3) closes the socket, reconnects ──▶ chosen backend
+       ◀═══════════ all queries and results go direct ═══════════▶</code></pre>
+<p>The redirector takes six steps:</p>
+<ol type="1">
+<li><strong>PRELOGIN.</strong> Reply with the encryption options it
+supports.</li>
+<li><strong>TLS.</strong> Terminate TLS with a certificate clients
+trust. LOGIN7 travels inside TLS. With TDS 8
+(<code>Encrypt=Strict</code>), TLS starts before PRELOGIN.</li>
+<li><strong>Read LOGIN7.</strong> It carries ApplicationIntent,
+database, user, application name, driver name and version, and the
+Kerberos AP-REQ.</li>
+<li><strong>Authenticate.</strong> Validate the Kerberos ticket and
+build an AP-REP (section 5.3).</li>
+<li><strong>Pick a backend</strong> that is healthy and below its load
+threshold.</li>
+<li><strong>Reply and close.</strong> Send LOGINACK, then a Routing
+ENVCHANGE (type 20) naming protocol, port and host, then DONE.</li>
+</ol>
+<p>The Routing ENVCHANGE has three fields:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Protocol</td>
+<td>BYTE</td>
+<td>0 = TCP</td>
+</tr>
+<tr>
+<td>ProtocolProperty</td>
+<td>USHORT</td>
+<td>Port</td>
+</tr>
+<tr>
+<td>AlternateServer</td>
+<td>US_VARCHAR</td>
+<td>Server name</td>
+</tr>
+</tbody>
+</table>
+<p>Enhanced Routing (type 21) also carries a database name. A response
+must not contain both types. Neither type has a field for an SPN.</p>
+<p><strong>Check this first.</strong> If the backends are Always On
+secondaries, SQL Server 2016 and later already load-balance read-only
+routing lists such as <code>('B','C','D')</code>, and the listener is
+the redirector. A custom redirector is worth building only for backends
+outside an availability group, or for routing rules an AG can’t express:
+lag-aware, per-tenant or per-database.</p>
+<h2 id="what-redirection-cannot-do">2. What Redirection Cannot Do</h2>
+<ul>
+<li><strong>Routing happens only at login.</strong> Nothing in the
+protocol moves or rebalances an open session. A pooled connection stays
+on its backend until the pool retires it, so rebalancing depends on pool
+lifetime (for example SqlClient <code>Connection Lifetime</code>) or on
+forcing reconnects.</li>
+<li><strong>Spikes cost more.</strong> Each new connection pays for two
+logins, the routed one and the real one, each with TLS and Kerberos. A
+redirect can’t absorb a connection storm.</li>
+<li><strong>No query-level control.</strong> The redirector never sees
+SQL. Read-only must be enforced on the backends, through readable
+secondaries or permissions.</li>
+<li><strong>One redirect only.</strong> Drivers refuse a second
+redirect, so backends must not route onward.</li>
+<li><strong>Per-query balance, queueing during spikes, and
+rebalancing</strong> need a proxy that terminates TDS on both sides and
+stays in the data path.</li>
+</ul>
+<p>For contrast, an L4 load balancer with Direct Server Return keeps
+response bytes off the balancer, but requests still pass through it.</p>
+<h2 id="holding-logins-while-backends-scale">3. Holding Logins While
+Backends Scale</h2>
+<p>The redirector can wait after reading LOGIN7 and before answering.
+The client is blocked waiting for its login response, and nothing in the
+protocol forces a quick reply. Kerberos adds no constraint: the
+authenticator’s 5-minute skew window is far longer than a login
+timeout.</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client login timeout (15–30 s, SqlClient default 15 s)</td>
+<td>Bounds the wait. SqlClient probably charges the routed login to the
+same timer (<em>unverified</em>), so wait at most the timeout minus the
+time a backend login takes</td>
+</tr>
+<tr>
+<td>Scale-from-zero takes minutes</td>
+<td>Holding covers short gaps only. Keep at least one warm replica, or
+rely on client retries</td>
+</tr>
+<tr>
+<td>Existing pooled connections</td>
+<td>Holding governs new logins only. An overloaded backend keeps its
+current sessions</td>
+</tr>
+</tbody>
+</table>
+<p>Bound the queue with a maximum depth and a maximum wait. Queue depth
+is a better scale-up signal than backend CPU. When the redirector can’t
+wait any longer, it fails the login with a retryable error (section
+4).</p>
+<h2 id="failing-with-a-retryable-error">4. Failing With a Retryable
+Error</h2>
+<p>To refuse a login, send an ERROR token (0xAA: Number, State, Class,
+MsgText, ServerName, ProcName, LineNumber), then DONE with
+<code>DONE_ERROR</code> set, with no LOGINACK, and close the socket.
+Retry libraries match on <code>Number</code> alone, so Azure SQL’s error
+numbers work from any host.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Number</th>
+<th>Azure SQL meaning</th>
+<th>Use here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>40613</strong></td>
+<td>Database not currently available; retry later</td>
+<td><strong>No healthy backend yet / scaling up</strong></td>
+</tr>
+<tr>
+<td><strong>40501</strong></td>
+<td>Service busy; retry after 10 seconds</td>
+<td><strong>All backends overloaded / queue full</strong></td>
+</tr>
+<tr>
+<td>40197</td>
+<td>Service error; try again</td>
+<td>Generic catch-all</td>
+</tr>
+<tr>
+<td>10928, 10929</td>
+<td>Resource limit reached / server too busy</td>
+<td>Possible, but implies a specific resource governor</td>
+</tr>
+<tr>
+<td>4221</td>
+<td>Login to read-secondary failed waiting for versioning
+transition</td>
+<td>Accurate for AG secondaries that are starting up. Not in every retry
+list</td>
+</tr>
+<tr>
+<td>4060</td>
+<td>Cannot open database</td>
+<td><strong>Avoid.</strong> It also means a real misconfiguration, so
+clients would retry forever</td>
+</tr>
+<tr>
+<td>49918–49920</td>
+<td>Azure management-operation limits</td>
+<td><strong>Avoid.</strong> Misleading in logs</td>
+</tr>
+</tbody>
+</table>
+<p>Numbers such as 233, 64, 10053, 10054, 10060 and -2 are generated by
+the client for network failures. The redirector can’t send them.</p>
+<p>Retry coverage differs by library and version. SqlClient’s
+configurable retry and EF Core’s execution strategy include 40613,
+40501, 40197, 10928 and 10929. SqlClient’s own retry during open
+(<code>ConnectRetryCount</code>) may not apply to non-Azure hostnames
+(<em>unverified</em>). JDBC, ODBC, Go and Node mostly leave retry to
+application code.</p>
+<p><strong>Watch for SqlClient’s pool blocking period.</strong> After
+one failed open on a non-Azure hostname, SqlClient can block the whole
+pool for 5–60 s, failing every open in that window. Clients need
+<code>PoolBlockingPeriod=NeverBlock</code>.</p>
+<p>Put the real cause in MsgText and use <code>Class</code> 14–16.</p>
+<h2 id="kerberos-through-a-redirect">5. Kerberos Through a Redirect</h2>
+<h3 id="the-client-builds-a-new-spn-from-the-routed-name">5.1 The client
+builds a new SPN from the routed name</h3>
+<p>After the redirect, the client builds
+<code>MSSQLSvc/&lt;AlternateServer&gt;:&lt;port&gt;</code> and requests
+a fresh service ticket. It never reuses the redirector’s SPN, and the
+protocol can’t tell it to.</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Route target</th>
+<th>Outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IP literal</td>
+<td>The SPN becomes <code>MSSQLSvc/10.0.3.17:14331</code> or whatever
+the reverse lookup returns. AD doesn’t match IP SPNs by default. On
+Windows, Negotiate quietly falls back to NTLM if allowed; on Linux the
+login usually fails</td>
+</tr>
+<tr>
+<td>Stable FQDN with a registered SPN</td>
+<td>Works. This is the documented Always On read-only routing setup</td>
+</tr>
+</tbody>
+</table>
+<h3 id="options-considered">5.2 Options considered</h3>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client sets <code>Server SPN</code> to the redirector’s SPN, and all
+backends share one gMSA</td>
+<td>Rejected: requires client changes, and it’s <em>unverified</em>
+whether drivers apply the override after a redirect</td>
+</tr>
+<tr>
+<td>A marker SPN that clients set explicitly. The redirector reads
+<code>sname</code> from the AP-REQ ticket, which is not encrypted, and
+redirects only marked clients</td>
+<td>Rejected: requires client changes</td>
+</tr>
+<tr>
+<td>PTR records converging on one name</td>
+<td>Rejected: fragile, and depends on the driver and on
+<code>krb5.conf</code></td>
+</tr>
+<tr>
+<td>Relay Kerberos clients through the redirector</td>
+<td>Rejected as the main path: with Kerberos-only clients it relays
+everything. Kept as a fallback for drivers that can’t follow a
+redirect</td>
+</tr>
+<tr>
+<td><strong>A pool of pre-registered names</strong></td>
+<td><strong>Chosen.</strong> Clients need no changes and use their
+default SPN logic</td>
+</tr>
+</tbody>
+</table>
+<p>The two marker-SPN ideas rest on a Kerberos fact: a service ticket is
+encrypted with the key of the account that owns the SPN, not with
+anything tied to a host. Any host running as that account can decrypt
+it.</p>
+<h3 id="the-redirector-completes-kerberos-itself">5.3 The redirector
+completes Kerberos itself</h3>
+<p>Clients connect to the redirector’s name, so they arrive with a
+ticket for the redirector’s SPN. The redirector holds a keytab for that
+SPN. It validates the ticket and returns an <strong>AP-REP</strong> in
+an SSPI token (0xED) before LOGINACK.</p>
+<p>The AP-REP is the service’s half of mutual authentication: the
+timestamp from the client’s authenticator, encrypted with the session
+key from the ticket. Only a holder of the SPN’s key can produce it. A
+client that requested mutual authentication may fail the login without
+it. Which SQL drivers request mutual authentication is
+<em>unverified</em>.</p>
+<p>Validating the ticket also hides backend names from unauthenticated
+callers, and identifies the user, so routing by user or group is
+possible later.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>If you…</th>
+<th>Put the redirector’s SPN on</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Never relay</td>
+<td><strong>Its own account</strong></td>
+<td>A compromised redirector can’t impersonate the backends</td>
+</tr>
+<tr>
+<td>Relay some drivers</td>
+<td>The backends’ gMSA</td>
+<td>Relayed tickets must decrypt on the backend. Extended Protection
+must be Off or Allowed</td>
+</tr>
+</tbody>
+</table>
+<h3 id="gmsa">5.4 gMSA</h3>
+<p>A group Managed Service Account (AD, Windows Server 2012 and later)
+is one identity shared by many hosts. AD generates the password and
+rotates it, every 30 days by default. Hosts listed in
+<code>PrincipalsAllowedToRetrieveManagedPassword</code> can run as it.
+SPNs live on the account. SQL Server on Windows has supported gMSA since
+2014.</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Platform</th>
+<th>How hosts get the key</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Domain-joined Windows host</td>
+<td>Retrieves the password from AD; add new hosts to the allowed group
+when scaling up</td>
+</tr>
+<tr>
+<td>Windows containers on Kubernetes</td>
+<td>gMSA credential spec</td>
+</tr>
+<tr>
+<td>Linux (SQL Server on Linux, containers, a Linux redirector)</td>
+<td>Keytab, built by tooling such as <code>credentials-fetcher</code> or
+a <code>ktpass</code>/<code>adutil</code> job</td>
+</tr>
+</tbody>
+</table>
+<p>Each rotation changes the key version (kvno). Refresh Linux keytabs
+before rotation and keep the previous version in them, so tickets
+clients already hold keep working.</p>
+<h2 id="the-name-pool">6. The Name Pool</h2>
+<ol type="1">
+<li><p><strong>Fixed names, sized to maximum scale:</strong>
+<code>sql-ro-0.db.corp</code> through <code>sql-ro-N.db.corp</code>, all
+on one port.</p></li>
+<li><p><strong>One gMSA for all backends,</strong> with both SPN forms
+registered once per name:</p>
+<pre><code>setspn -S MSSQLSvc/sql-ro-0.db.corp:1433 CORP\sqlro-gmsa$
+setspn -S MSSQLSvc/sql-ro-0.db.corp      CORP\sqlro-gmsa$</code></pre>
+<p>Register more names than needed now. Scale-up then needs no AD write
+rights.</p></li>
+<li><p><strong>The scaler leases names.</strong> A new instance takes a
+free name and its A record is updated to the instance’s IP. A removed
+instance releases its name.</p></li>
+<li><p><strong>The redirector routes by name only,</strong> and only to
+names whose DNS points at a healthy instance.</p></li>
+<li><p><strong>TLS:</strong> a wildcard certificate
+<code>*.db.corp</code>, or one with every pool name in its SAN. Clients
+check the certificate against AlternateServer.</p></li>
+</ol>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Detail</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A records, not CNAMEs</td>
+<td>Windows SNI and MIT Kerberos follow CNAMEs and build the SPN from
+the target</td>
+</tr>
+<tr>
+<td>Low DNS TTL (30–60 s); wait one TTL before reusing a name</td>
+<td>Stale client DNS caches send logins to the old instance</td>
+</tr>
+<tr>
+<td>Reusing a name is safe</td>
+<td>All backends share the gMSA key, so cached tickets still
+decrypt</td>
+</tr>
+<tr>
+<td>KDC load during scale-up</td>
+<td>Clients fetch one ticket per new name, so many clients hit the
+domain controllers at once</td>
+</tr>
+<tr>
+<td>Extended Protection can be Required</td>
+<td>Each backend gets a direct TLS session from the client, so channel
+binding works end to end</td>
+</tr>
+</tbody>
+</table>
+<h3 id="reverse-dns-on-linux-clients">6.1 Reverse DNS on Linux
+clients</h3>
+<p>MIT Kerberos canonicalises the host when a principal is built as
+service plus host (<code>krb5_sname_to_principal</code>,
+<code>GSS_C_NT_HOSTBASED_SERVICE</code>). With the defaults
+<code>dns_canonicalize_hostname = true</code> and
+<code>rdns = true</code>, it works in three steps:</p>
+<ol type="1">
+<li>A forward lookup with <code>AI_CANONNAME</code>, which follows
+CNAMEs.</li>
+<li>A reverse lookup with <code>NI_NAMEREQD</code>. If a PTR record
+exists, its name <strong>replaces</strong> the forward name. If there is
+none, the forward name is <strong>kept</strong>.</li>
+<li>Lowercasing.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>PTR state</th>
+<th>Name requested</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No PTR</td>
+<td>Pool name</td>
+<td>Works</td>
+</tr>
+<tr>
+<td>PTR → pool name</td>
+<td>Pool name</td>
+<td>Works</td>
+</tr>
+<tr>
+<td>PTR → a platform default name</td>
+<td>That default name</td>
+<td>Fails</td>
+</tr>
+</tbody>
+</table>
+<p>So the rule is <strong>PTR correct, or no PTR at all.</strong> Watch
+for cloud and cluster DNS that create reverse zones automatically.
+<code>rdns = false</code> and
+<code>dns_canonicalize_hostname = false/fallback</code> change the
+behaviour, but they are client <code>krb5.conf</code> changes.</p>
+<p>All of this is bypassed if a driver builds the full principal string
+itself. How each Linux driver does it is <em>unverified</em>, and so is
+MIT’s handling of <code>:port</code> in a host-based name. Java’s own
+Kerberos doesn’t use MIT at all.</p>
+<h2 id="clients-that-cant-follow-a-redirect">7. Clients That Can’t
+Follow a Redirect</h2>
+<h3 id="detection">7.1 Detection</h3>
+<p>No PRELOGIN or LOGIN7 field states that a client supports
+routing.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Location</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TDSVersion</code> ≥ 7.4 (<code>0x74000004</code>)</td>
+<td>LOGIN7</td>
+<td>Necessary, not sufficient</td>
+</tr>
+<tr>
+<td><code>fReadOnlyIntent</code></td>
+<td>LOGIN7 TypeFlags</td>
+<td>Strong hint: the flag exists for AG read-only routing</td>
+</tr>
+<tr>
+<td><code>ClientInterfaceName</code> + <code>ClientProgVer</code></td>
+<td>LOGIN7</td>
+<td>Most practical: an allowlist of tested drivers</td>
+</tr>
+<tr>
+<td><code>VERSION</code></td>
+<td>PRELOGIN</td>
+<td>Driver-specific; weak without the driver name</td>
+</tr>
+<tr>
+<td>FeatureExt</td>
+<td>LOGIN7</td>
+<td>No routing feature</td>
+</tr>
+</tbody>
+</table>
+<h3
+id="what-a-client-does-with-a-routing-token-it-doesnt-understand">7.2
+What a client does with a routing token it doesn’t understand</h3>
+<p>ENVCHANGE is length-prefixed, so most clients skip an unknown type.
+Such a client takes LOGINACK as success and sends its first batch to the
+redirector. If the redirector then closes, the application sees a
+transport error on first use. Pooling hides it until the connection is
+used, and retry logic can loop indefinitely. A strict parser instead
+drops the connection during login, which is the better failure.</p>
+<p>The redirector can tell the cases apart. A client that followed the
+route closes after DONE. One that ignored it sends a request packet. The
+redirector should answer that request with a clear,
+<strong>non-transient</strong> error, such as a custom number ≥ 50000 or
+a login-failure style error naming the required driver version, and log
+the driver, application and host. Switching to relay at that point is
+fragile: the LOGINACK and ENVCHANGEs already sent may contradict the
+backend’s.</p>
+<h2 id="tests-before-building">8. Tests Before Building</h2>
+<p>Every row starts from the same stub redirector: PRELOGIN, TLS,
+LOGIN7, keytab validation, and a fixed route.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>#</th>
+<th>Test</th>
+<th>Settles</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Run <code>sqlcmd</code> and each production driver through the
+redirector to a pool name; check <code>SELECT @@SERVERNAME</code></td>
+<td>Basic routing per driver</td>
+</tr>
+<tr>
+<td>2</td>
+<td>On the backend, read <code>auth_scheme</code> from
+<code>sys.dm_exec_connections</code>; run <code>klist</code> on the
+client</td>
+<td>Kerberos (not NTLM) works with an unchanged connection string</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Run the same test without sending an AP-REP</td>
+<td>Whether drivers require mutual authentication</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Give a backend IP a wrong PTR record, then remove the PTR; rerun on
+Linux with <code>KRB5_TRACE</code></td>
+<td>Reverse-DNS behaviour per Linux driver</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Delay the redirector’s reply by 5 s and by 14 s</td>
+<td>How much hold time each driver tolerates</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Have the stub always return 40613, then 40501</td>
+<td>Which retry policies retry, and how fast; the pool blocking
+period</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Send a routing token to a driver not on the allowlist</td>
+<td>Whether it skips the token or rejects it</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Repoint a pool name at a new instance</td>
+<td>Recovery after one DNS TTL</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Rotate the gMSA password with a Linux keytab in use</td>
+<td>kvno handling</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Kill a backend and let clients reconnect</td>
+<td>Failover through the redirector</td>
+</tr>
+</tbody>
+</table>
+<div class="tb">
+  <div><span class="k">Title</span><span class="v">A Login-Time
+Redirector for Read-Only SQL Server Backends</span></div>
+  <div><span class="k">Reviewed</span><span class="v">2026-11-29</span></div>
+  <div><span class="k">Sources cited</span><span class="v">—</span></div>
+</div>
+</div></div>
+</body>
+</html>
