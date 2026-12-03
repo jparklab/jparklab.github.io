@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme" content="jp-sheet">
+<title>GCP static routes with ECMP: anycast across VMs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Long-form report: same tokens and fonts as sheet.css, laid out per
+   skills/research/references/report-html-style.md */
+:root{
+  color-scheme:light;
+  --bg:#ffffff; --paper:#ffffff; --ink:#1b1d21; --muted:#6b7078; --faint:#9aa0a8;
+  --line:#1b1d21; --rule:#d9dce1; --zebra:#f5f6f8; --box:#e8eef7; --boxline:#5b7fb3;
+  --blue:#1f5fbf; --red:#c62828; --amber:#9a5b00;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.6 "IBM Plex Sans",system-ui,sans-serif;padding:16px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font:12.5px "IBM Plex Mono",ui-monospace,monospace;background:var(--zebra);padding:1px 4px}
+pre code{display:block;padding:10px 12px;overflow-x:auto}
+
+/* double frame: outer border, inner sheet */
+.frame{max-width:1000px;margin:0 auto;border:1px solid var(--line);padding:10px}
+.sheet{border:1px solid var(--line);padding:32px 40px}
+
+header h1{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 6px}
+.byline{font:11.5px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:22px}
+
+/* contents box */
+nav#TOC{border:1.5px solid var(--line);padding:10px 16px;margin-bottom:22px}
+nav#TOC:before{content:"Contents";display:block;font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:6px}
+nav#TOC ul{list-style:none;margin:0;padding:0;columns:2;column-gap:28px}
+nav#TOC li{padding:2px 0;break-inside:avoid}
+nav#TOC a{color:var(--ink)}
+
+/* executive summary: the only box in the body */
+.summary{background:var(--box);border:1.5px solid var(--boxline);padding:12px 18px;margin-bottom:8px}
+.summary p:first-child{margin-top:0}
+.summary>:last-child{margin-bottom:0}
+
+h2{font-size:19px;font-weight:600;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+h3{font-size:15.5px;font-weight:600;margin:24px 0 8px}
+h4{font-size:14px;font-weight:600;margin:18px 0 6px}
+hr{border:0;border-top:1px solid var(--rule);margin:24px 0}
+blockquote{margin:12px 0;padding:2px 14px;border-left:3px solid var(--rule);color:var(--muted)}
+
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:13px;display:block;overflow-x:auto}
+th{background:var(--ink);color:var(--paper);font-weight:500;text-align:left;padding:6px 9px;border:1px solid var(--ink)}
+th code{background:rgba(255,255,255,.16);color:inherit}
+td{padding:6px 9px;border:1px solid var(--rule);vertical-align:top}
+tbody tr:nth-child(even){background:var(--zebra)}
+
+sup{line-height:0;font:10.5px "IBM Plex Mono",monospace}
+
+/* sources */
+#sources+ol{font-size:12.5px;padding-left:26px}
+#sources+ol li{padding:2px 0}
+.dom{font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-left:6px}
+
+/* title block */
+.tb{display:grid;grid-template-columns:2fr 1fr 1fr;border:1.5px solid var(--line);margin-top:36px}
+.tb>div{padding:6px 10px}
+.tb>div+div{border-left:1.5px solid var(--line)}
+.tb .k{display:block;font:10px "IBM Plex Mono",monospace;color:var(--muted)}
+.tb .v{font-weight:600}
+
+@media (max-width:720px){
+  body{padding:8px}
+  .frame{padding:6px}
+  .sheet{padding:18px 16px}
+  header h1{font-size:21px}
+  nav#TOC ul{columns:1}
+  .tb{grid-template-columns:1fr}
+  .tb>div+div{border-left:0;border-top:1.5px solid var(--line)}
+}
+</style>
+</head>
+<body>
+<div class="frame"><div class="sheet">
+<header>
+<h1>GCP static routes with ECMP: anycast across VMs</h1>
+<div class="byline">Research report · 4 cited sources · reviewed 2026-12-03</div>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#overview" id="toc-overview">Overview</a></li>
+<li><a href="#how-it-works" id="toc-how-it-works">How it works</a></li>
+<li><a href="#limits-on-the-number-of-hosts"
+id="toc-limits-on-the-number-of-hosts">Limits on the number of
+hosts</a></li>
+<li><a href="#traffic-distribution"
+id="toc-traffic-distribution">Traffic distribution</a></li>
+<li><a href="#failure-handling" id="toc-failure-handling">Failure
+handling</a></li>
+<li><a href="#requirements-for-each-host"
+id="toc-requirements-for-each-host">Requirements for each host</a></li>
+<li><a href="#when-to-use-something-else"
+id="toc-when-to-use-something-else">When to use something else</a></li>
+</ul>
+</nav>
+<div class="summary">
+<p>Sources: <a
+href="https://docs.cloud.google.com/vpc/docs/static-routes">VPC static
+routes</a> · <a href="https://docs.cloud.google.com/vpc/docs/routes">VPC
+routes</a> · <a href="https://docs.cloud.google.com/vpc/docs/quota">VPC
+quotas and limits</a> · Reviewed 2026-12-03</p>
+<p>Claims marked <strong>[paraphrased]</strong> come from a summary of
+the routes page, not its exact wording. Check them against the live page
+before relying on them.</p>
+</div>
+<h2 id="overview">Overview</h2>
+<p>A Google Cloud VPC has no Layer 2 network. VMs cannot claim a shared
+address with ARP or gratuitous ARP the way hosts do on a physical LAN.
+To serve one address (an “anycast” or virtual IP) from several VMs, you
+create several custom static routes for the same destination, all with
+the same priority, each pointing at a different VM. Google Cloud then
+spreads traffic across them with equal-cost multipath (ECMP) [1].</p>
+<p>This report covers how many hosts can share such a destination, how
+traffic is spread, what happens when a host fails, and what each host
+must be configured to do.</p>
+<p><strong>Short answer:</strong> no maximum ECMP width (next hops per
+destination) is documented. The limit you hit is the per-network static
+route quota, because each host needs its own route [1, 3].</p>
+<h2 id="how-it-works">How it works</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Item</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ECMP definition</td>
+<td>“two or more static routes can share the same destination range and
+priority” [1]</td>
+</tr>
+<tr>
+<td>Next hop types that support ECMP</td>
+<td>Instance by name and zone, and instance by internal IP address
+(<code>next-hop-address</code>) [1]</td>
+</tr>
+<tr>
+<td>Next hop types that do not</td>
+<td>Default internet gateway (duplicates act as one route); internal
+passthrough Network Load Balancer: Google Cloud “never distributes
+traffic among two or more next hop internal passthrough Network Load
+Balancers using ECMP” [1]</td>
+</tr>
+<tr>
+<td>Same category and priority required</td>
+<td>ECMP is not performed across routes in different preference
+categories. A route with a better (lower) priority value takes all the
+traffic [2] <strong>[paraphrased]</strong></td>
+</tr>
+<tr>
+<td>Region</td>
+<td>Google Cloud does not consider regional distance for instance next
+hops [1]</td>
+</tr>
+</tbody>
+</table>
+<p>A minimal setup with three hosts serving
+<code>10.200.0.10/32</code>:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> vm <span class="kw">in</span> anycast-a anycast-b anycast-c<span class="kw">;</span> <span class="cf">do</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>  <span class="ex">gcloud</span> compute routes create <span class="st">&quot;anycast-</span><span class="va">${vm}</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    <span class="at">--network</span><span class="op">=</span>my-vpc <span class="dt">\</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="at">--destination-range</span><span class="op">=</span>10.200.0.10/32 <span class="dt">\</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">--priority</span><span class="op">=</span>1000 <span class="dt">\</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="at">--next-hop-instance</span><span class="op">=</span><span class="st">&quot;</span><span class="va">${vm}</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">--next-hop-instance-zone</span><span class="op">=</span>us-central1-a</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="cf">done</span></span></code></pre></div>
+<p>Each VM must also accept traffic for <code>10.200.0.10</code> itself,
+for example by adding it to a loopback interface.</p>
+<h2 id="limits-on-the-number-of-hosts">Limits on the number of
+hosts</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Value</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ECMP width (next hops per destination)</td>
+<td>Not documented</td>
+<td>None of the three pages states a maximum [1, 2, 3]</td>
+</tr>
+<tr>
+<td>Static routes per network
+(<code>STATIC_ROUTES_PER_NETWORK</code>)</td>
+<td>Default not stated on the page</td>
+<td>Counts all static routes local to the network, across all regions,
+IPv4 and IPv6. Each anycast host uses one route [3]</td>
+</tr>
+<tr>
+<td>Static routes per peering group
+(<code>STATIC_ROUTES_PER_PEERING_GROUP</code>)</td>
+<td>Default not stated on the page</td>
+<td>Applies when the network is VPC-peered [3]</td>
+</tr>
+<tr>
+<td>Per-project “Routes” quota</td>
+<td>No longer enforced</td>
+<td>Replaced by static routes per network [3]</td>
+</tr>
+<tr>
+<td>Network tags per route</td>
+<td>256</td>
+<td>Cannot be increased [3]</td>
+</tr>
+</tbody>
+</table>
+<p>Check your current quota and usage with:</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">gcloud</span> compute project-info describe <span class="at">--project</span> PROJECT_ID</span></code></pre></div>
+<p>Before you design around a large ECMP width, confirm with Google
+support that there is no undocumented cap.</p>
+<h2 id="traffic-distribution">Traffic distribution</h2>
+<ul>
+<li>Google Cloud uses a five-tuple hash (addresses, protocol, ports)
+when the packet has port information, and a three-tuple hash otherwise
+[2] <strong>[paraphrased]</strong>.</li>
+<li>Next hop selection depends on the hash and on the number of next
+hops, and consistent selection for a given hash is not guaranteed [2]
+<strong>[paraphrased]</strong>.</li>
+<li>Adding or removing a host changes the number of next hops, so
+existing flows can move to another host. Stateful connections such as
+TCP can break on that move.</li>
+<li>No session affinity setting is documented for static routes [1,
+2].</li>
+</ul>
+<h2 id="failure-handling">Failure handling</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Event</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>VM running, application dead</td>
+<td>Still receives its share of traffic. “Google Cloud never checks
+whether a next hop instance meets all requirements” [1]</td>
+</tr>
+<tr>
+<td>Network interface disabled inside the guest OS</td>
+<td>Still in the set: this “doesn’t cause Google Cloud to disregard the
+next hop instance” [1]</td>
+</tr>
+<tr>
+<td>VM stopped or deleted</td>
+<td>Its route is disregarded, so traffic goes to the remaining routes
+for the same destination [1, 2]</td>
+</tr>
+<tr>
+<td>All next hops for the destination down</td>
+<td>Packets are dropped, even if a broader route with a running next hop
+exists [1]</td>
+</tr>
+<tr>
+<td>VM deleted and recreated with the same name, zone and project</td>
+<td>Routes by instance name pick up the new VM automatically [1]</td>
+</tr>
+</tbody>
+</table>
+<p>There are no health checks for instance next hops. If you need a
+failed host removed, your own automation must stop the VM or delete its
+route.</p>
+<h2 id="requirements-for-each-host">Requirements for each host</h2>
+<ul>
+<li><strong>IP forwarding.</strong> Enable <code>canIpForward</code>
+when creating the VM, or in the instance template for a managed instance
+group, in addition to any OS routing configuration [1].</li>
+<li><strong>Network.</strong> The VM needs a network interface in the
+route’s VPC network, not a peered network [1].</li>
+<li><strong>Project.</strong> A next hop by instance name must be in the
+same project as the route. A next hop by address may be in a Shared VPC
+service project, but not in a peered network or a different Network
+Connectivity Center spoke [1].</li>
+<li><strong>Address.</strong> A next hop address must be a VM’s primary
+internal IP in a subnet of the route’s network. Alias IPs are not valid,
+and a route that uses one is not programmed [1].</li>
+<li><strong>Auto-mode networks.</strong> Avoid custom static routes
+inside <code>10.128.0.0/9</code> [1].</li>
+</ul>
+<h2 id="when-to-use-something-else">When to use something else</h2>
+<p>Static routes with ECMP suit stateless or short-lived traffic where
+losing some flows during scaling is acceptable and you can drive route
+changes from your own health checking.</p>
+<p>If you need health-checked removal of failed hosts or more stable
+flow placement, put the hosts behind an internal passthrough Network
+Load Balancer and point one static route at it. That gives health checks
+and session affinity, at the cost of one regional load balancer [1,
+4].</p>
+<h2 class="unlisted" id="sources">References</h2>
+<ol type="1">
+<li>Google Cloud, <a
+href="https://docs.cloud.google.com/vpc/docs/static-routes">Static
+routes</a></li>
+<li>Google Cloud, <a
+href="https://docs.cloud.google.com/vpc/docs/routes">Routes</a></li>
+<li>Google Cloud, <a
+href="https://docs.cloud.google.com/vpc/docs/quota">VPC quotas and
+limits</a></li>
+<li>Google Cloud, <a
+href="https://docs.cloud.google.com/load-balancing/docs/internal/deploying-ilb-next-hop-vm">Deploy
+a hub-and-spoke network by using a load balancer as the next
+hop</a></li>
+</ol>
+<div class="tb">
+  <div><span class="k">Title</span><span class="v">GCP static routes
+with ECMP: anycast across VMs</span></div>
+  <div><span class="k">Reviewed</span><span class="v">2026-12-03</span></div>
+  <div><span class="k">Sources cited</span><span class="v">4</span></div>
+</div>
+</div></div>
+</body>
+</html>
