@@ -1,0 +1,1069 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme" content="jp-sheet">
+<title>How vLLM Autotunes FlashInfer Kernels</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Long-form report: same tokens and fonts as sheet.css, laid out per
+   skills/research/references/report-html-style.md */
+:root{
+  color-scheme:light;
+  --bg:#ffffff; --paper:#ffffff; --ink:#1b1d21; --muted:#6b7078; --faint:#9aa0a8;
+  --line:#1b1d21; --rule:#d9dce1; --zebra:#f5f6f8; --box:#e8eef7; --boxline:#5b7fb3;
+  --blue:#1f5fbf; --red:#c62828; --amber:#9a5b00;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.6 "IBM Plex Sans",system-ui,sans-serif;padding:16px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font:12.5px "IBM Plex Mono",ui-monospace,monospace;background:var(--zebra);padding:1px 4px}
+pre code{display:block;padding:10px 12px;overflow-x:auto}
+
+/* double frame: outer border, inner sheet */
+.frame{max-width:1000px;margin:0 auto;border:1px solid var(--line);padding:10px}
+.sheet{border:1px solid var(--line);padding:32px 40px}
+
+header h1{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 6px}
+.byline{font:11.5px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:22px}
+
+/* contents box */
+nav#TOC{border:1.5px solid var(--line);padding:10px 16px;margin-bottom:22px}
+nav#TOC:before{content:"Contents";display:block;font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-bottom:6px}
+nav#TOC ul{list-style:none;margin:0;padding:0;columns:2;column-gap:28px}
+nav#TOC li{padding:2px 0;break-inside:avoid}
+nav#TOC a{color:var(--ink)}
+
+/* executive summary: the only box in the body */
+.summary{background:var(--box);border:1.5px solid var(--boxline);padding:12px 18px;margin-bottom:8px}
+.summary p:first-child{margin-top:0}
+.summary>:last-child{margin-bottom:0}
+
+h2{font-size:19px;font-weight:600;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+h3{font-size:15.5px;font-weight:600;margin:24px 0 8px}
+h4{font-size:14px;font-weight:600;margin:18px 0 6px}
+hr{border:0;border-top:1px solid var(--rule);margin:24px 0}
+blockquote{margin:12px 0;padding:2px 14px;border-left:3px solid var(--rule);color:var(--muted)}
+
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:13px;display:block;overflow-x:auto}
+th{background:var(--ink);color:var(--paper);font-weight:500;text-align:left;padding:6px 9px;border:1px solid var(--ink)}
+th code{background:rgba(255,255,255,.16);color:inherit}
+td{padding:6px 9px;border:1px solid var(--rule);vertical-align:top}
+tbody tr:nth-child(even){background:var(--zebra)}
+
+sup{line-height:0;font:10.5px "IBM Plex Mono",monospace}
+
+/* sources */
+#sources+ol{font-size:12.5px;padding-left:26px}
+#sources+ol li{padding:2px 0}
+.dom{font:11px "IBM Plex Mono",monospace;color:var(--muted);margin-left:6px}
+
+/* title block */
+.tb{display:grid;grid-template-columns:2fr 1fr 1fr;border:1.5px solid var(--line);margin-top:36px}
+.tb>div{padding:6px 10px}
+.tb>div+div{border-left:1.5px solid var(--line)}
+.tb .k{display:block;font:10px "IBM Plex Mono",monospace;color:var(--muted)}
+.tb .v{font-weight:600}
+
+@media (max-width:720px){
+  body{padding:8px}
+  .frame{padding:6px}
+  .sheet{padding:18px 16px}
+  header h1{font-size:21px}
+  nav#TOC ul{columns:1}
+  .tb{grid-template-columns:1fr}
+  .tb>div+div{border-left:0;border-top:1.5px solid var(--line)}
+}
+</style>
+</head>
+<body>
+<div class="frame"><div class="sheet">
+<header>
+<h1>How vLLM Autotunes FlashInfer Kernels</h1>
+<div class="byline">Research report · 52 cited sources · reviewed 2026-12-12</div>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#flashinfers-autotuner-mechanism-and-api"
+id="toc-flashinfers-autotuner-mechanism-and-api">1. FlashInfer’s
+Autotuner: Mechanism and API</a></li>
+<li><a href="#where-vllm-calls-the-autotuner"
+id="toc-where-vllm-calls-the-autotuner">2. Where vLLM Calls the
+Autotuner</a></li>
+<li><a href="#when-autotuning-runs-in-vllms-startup-lifecycle"
+id="toc-when-autotuning-runs-in-vllms-startup-lifecycle">3. When
+Autotuning Runs in vLLM’s Startup Lifecycle</a></li>
+<li><a href="#which-kernels-get-tuned"
+id="toc-which-kernels-get-tuned">4. Which Kernels Get Tuned</a></li>
+<li><a href="#flags-environment-variables-and-tactic-caching"
+id="toc-flags-environment-variables-and-tactic-caching">5. Flags,
+Environment Variables, and Tactic Caching</a></li>
+<li><a href="#cost-benefit-and-blackwell-specifics"
+id="toc-cost-benefit-and-blackwell-specifics">6. Cost, Benefit, and
+Blackwell Specifics</a></li>
+<li><a href="#known-issues-and-practical-guidance"
+id="toc-known-issues-and-practical-guidance">7. Known Issues and
+Practical Guidance</a></li>
+</ul>
+</nav>
+<div class="summary">
+<p><strong>vLLM does not tune FlashInfer kernels itself. During engine
+warmup it runs one synthetic forward pass at the full token budget
+inside FlashInfer’s <code>autotune()</code> context. This happens after
+the KV cache exists and before CUDA graphs are captured. Every
+FlashInfer operation that pass touches asks FlashInfer’s
+<code>AutoTuner</code> to choose a kernel. The tuner then times every
+valid (runner, tactic) pair at each bucket on a grid of token counts and
+stores the fastest in a process-wide cache. When serving starts, each
+call looks up its winner by bucket, and the captured CUDA graphs bake
+those winners in. A miss falls back to tactic <code>-1</code>, the
+kernel’s built-in heuristic. Tuning is on by default at <code>-O1</code>
+and above on Hopper and Blackwell GPUs (SM 9.0+), and
+<code>--disable-flashinfer-autotune</code> turns it off.</strong></p>
+<p><strong>The tuned kernels are mostly MoE kernels (TRT-LLM-Gen and
+CUTLASS fused MoE in FP4, FP8 and BF16) and quantized GEMMs (FP4, FP8,
+MXFP8, BF16), plus some attention decode kernels. The cost is startup
+time. A mid-size NVFP4 MoE model tuned its MoE op in about one minute,
+but one CuTe-DSL GEMM op can add six to seven minutes and a very large
+FP4 MoE model can spend about 15 minutes on one op. The benefit is real
+but poorly measured: no controlled benchmark compares tuned and
+heuristic tactics. Field reports put the throughput loss from turning it
+off at roughly 6% to 50%, depending on the model and kernel. Most of the
+work since 2025 has gone into two things: making every rank pick the
+same tactic without deadlocking, and persisting results so restarts skip
+the sweep.</strong></p>
+</div>
+<h2 id="flashinfers-autotuner-mechanism-and-api">1. FlashInfer’s
+Autotuner: Mechanism and API</h2>
+<p>FlashInfer often ships several implementations of the same operation,
+for example a TRT-LLM-Gen MoE kernel and a CUTLASS one. Each has many
+tile and cluster configurations. Which one is fastest depends on the
+input shape, mostly on the number of tokens in the batch. FlashInfer’s
+autotuner resolves this at runtime. With autotuning enabled, it profiles
+every candidate for a given shape and keeps the fastest. Without it,
+FlashInfer uses a default fallback tactic
+<sup>[<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.</p>
+<p>The design has four parts, all in
+<code>flashinfer/autotuner/autotuner.py</code> [2]:</p>
+<ul>
+<li><strong><code>TunableRunner</code></strong> wraps one
+implementation. <code>get_valid_tactics(inputs, profile)</code> lists
+the tactics, usually kernel configurations, that can handle the given
+shapes. <code>forward(inputs, tactic=-1)</code> runs one. Tactic
+<code>-1</code> is special. Every runner must provide it, and it must
+handle any shape, because it is used both when the tuner has no cached
+answer and when tuning is turned off
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup>.</li>
+<li><strong><code>TuningConfig</code></strong> tells the tuner which
+tensor dimensions are dynamic (<code>DynamicTensorSpec</code>), how to
+generate the bucket values to profile (<code>gen_tuning_buckets</code>),
+and how to map a runtime size onto a bucket
+(<code>map_to_tuning_buckets</code>). It also sets measurement options:
+CUDA-graph replay, cold-L2 flushing and the repeat count
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup>.</li>
+<li><strong><code>AutoTuner.choose_one(custom_op, runners, tuning_config, inputs)</code></strong>
+is the single entry point each FlashInfer op calls. Outside tuning mode
+it is a cache lookup. In tuning mode it builds one
+<code>OptimizationProfile</code> per bucket combination (the cartesian
+product of the bucket values). It then synthesizes input tensors of that
+shape and times each runner × tactic. It runs 3 untimed warmups, then 10
+timed repeats by default, and keeps the fastest
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>,
+<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.</li>
+<li><strong><code>autotune()</code></strong> is the context manager that
+switches the singleton tuner into tuning mode for everything executed
+inside it
+<sup>[<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.</li>
+</ul>
+<p>Since one call to an op inside <code>autotune(True)</code> profiles
+the whole bucket grid, a single forward pass is enough to tune every
+shape the model will later see. That is the property vLLM relies on. The
+rest of the autotuner surface grew out of framework needs:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Feature</th>
+<th>What it does</th>
+<th>Origin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tuning_buckets=</code>, <code>round_up=</code></td>
+<td>Replace the default power-of-2 bucket grid with caller-chosen sizes,
+and map runtime sizes up (ceil) instead of down (floor)</td>
+<td>FlashInfer PR #2958, written with vLLM in mind
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/2958">3</a>]</sup></td>
+</tr>
+<tr>
+<td><code>skip_ops=</code></td>
+<td>Named ops skip profiling and use tactic <code>-1</code>. Nested
+contexts union their sets</td>
+<td>FlashInfer PR #3396
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3396">4</a>]</sup></td>
+</tr>
+<tr>
+<td><code>set_autotune_process_group()</code></td>
+<td>All-reduces each tactic’s measured time across ranks (sum ÷ world
+size) so every rank picks the same winner</td>
+<td>FlashInfer PR #3187
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3187">5</a>]</sup></td>
+</tr>
+<tr>
+<td>OOM handling</td>
+<td>An out-of-memory error while profiling a tactic logs
+<code>[Autotuner]: OOM detected, falling back to default tactic</code>
+instead of failing</td>
+<td><code>autotuner.py</code>
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup></td>
+</tr>
+<tr>
+<td><code>autotune_v2()</code></td>
+<td>Managed on-disk store, one file per tuned entry, keyed by an
+environment hash</td>
+<td>FlashInfer PR #3861
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3861">6</a>]</sup></td>
+</tr>
+</tbody>
+</table>
+<p>The cross-rank averaging fixed a real failure. Under tensor
+parallelism, timing noise led ranks to pick different
+<code>trtllm_bf16_moe</code> tactics. Different tactics need different
+scratch sizes, and the mismatch deadlocked NCCL symmetric-memory
+registration
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/3186">7</a>,
+<a href="https://github.com/flashinfer-ai/flashinfer/pull/3187">5</a>]</sup>.
+Averaging makes every rank in the group choose identically. The price is
+that every rank must run an identical tuning loop and reach every
+all-reduce, even after an error
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3187">5</a>]</sup>.</p>
+<p><strong>How results are cached.</strong> Winners live in an in-memory
+cache keyed by
+<code>(custom_op, runner class, nearest profile, extras)</code>. At
+lookup time the tuner searches four places in order:</p>
+<ol type="1">
+<li>the in-memory cache</li>
+<li>user-loaded config files</li>
+<li>the managed v2 store</li>
+<li>bundled configs (only when
+<code>FLASHINFER_AUTOTUNER_LOAD_FROM_FILE=1</code>)</li>
+</ol>
+<p>If all miss, it uses tactic <code>-1</code>
+<sup>[<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.
+Legacy JSON cache files carry <code>_metadata</code>: the FlashInfer,
+CUDA, cuBLAS and cuDNN versions and the GPU name. If any field
+definitely mismatches, the whole file is skipped
+<sup>[<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.
+The v2 store,
+<code>&lt;root&gt;/v2/&lt;environment_hash&gt;/entries/&lt;operation_hash&gt;.json</code>,
+folds the same environment into a directory hash. It writes each entry
+atomically under a per-entry file lock, so concurrent ranks can share
+one store without racing on a single file
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotune_cache.py">8</a>,
+<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/docs/design_docs/autotuner_v2.md">9</a>]</sup>.</p>
+<h2 id="where-vllm-calls-the-autotuner">2. Where vLLM Calls the
+Autotuner</h2>
+<p>vLLM’s whole integration sits in
+<code>vllm/model_executor/warmup/kernel_warmup.py</code>. Near the end
+of <code>kernel_warmup()</code>, after the DeepGEMM and other JIT
+warmups, comes this gate [10]:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="kw">not</span> kernel_config.enable_flashinfer_autotune:</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>    logger.info_once(<span class="st">&quot;Skipping FlashInfer autotune because it is disabled.&quot;</span>)</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="cf">elif</span> has_flashinfer() <span class="kw">and</span> current_platform.has_device_capability(<span class="dv">90</span>):</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">with</span> _outside_kv_cache_transient_window(worker):</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>        flashinfer_autotune(worker.model_runner)</span></code></pre></div>
+<p>So three conditions must hold: the flag is on, FlashInfer is
+importable, and the GPU is SM 9.0 or newer (Hopper, Blackwell and
+later). The function’s docstring states the reason. FlashInfer has many
+implementations per operation, and “Without autotuning, FlashInfer will
+rely on heuristics, which may be significantly slower”
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.
+vLLM’s InferenceMAX post on Blackwell gives the same reason. The best
+kernel depends heavily on batch size and sequence length, so vLLM’s GPU
+runner benchmarks and selects GEMM and MoE kernels at startup
+<sup>[<a href="https://vllm.ai/blog/2025-10-09-blackwell-inferencemax">11</a>]</sup>.</p>
+<p><code>flashinfer_autotune(runner)</code> works in five steps
+[10]:</p>
+<ol type="1">
+<li><strong>Choose a tuning group.</strong> With pipeline parallelism
+(PP &gt; 1), each stage’s TP group tunes separately, because stages run
+different layers. Otherwise the whole world group tunes together. vLLM
+passes that group to <code>set_autotune_process_group()</code>, so
+per-tactic timings are averaged and every rank picks the same
+tactic.</li>
+<li><strong>Compute skip ops.</strong>
+<code>VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS</code> overrides the defaults.
+Unset, it skips <code>fp4_gemm</code> when the CuTe-DSL NVFP4 linear
+kernel is selected, and <code>trtllm_batch_decode_mla</code> when an
+extensible KV cache is used.</li>
+<li><strong>Try the cache.</strong> Load a persisted result if every
+rank in the group has a matching one (§5). On a group-wide hit, the
+profiling pass is skipped.</li>
+<li><strong>Run the dummy pass on a miss.</strong> Inside
+<code>torch.inference_mode()</code> and FlashInfer’s
+<code>autotune(tuning_buckets=..., round_up=True)</code>, call
+<code>runner._dummy_run(num_tokens=max_num_batched_tokens, is_profile=True, randomize_inputs=True)</code>.
+Extra bounded passes cover deferred-MoE-finalize token counts, and an
+opt-in pass covers multimodal encoders.</li>
+<li><strong>Publish.</strong> Barrier across the world group, then save
+the configs (legacy path) or reload the shared managed store (v2
+path).</li>
+</ol>
+<p>The token buckets come from FlashInfer’s
+<code>get_hybrid_num_tokens_buckets(max_tokens)</code>. It uses powers
+of two up to 256, steps of 256 up to 2048, steps of 512 up to 4096, then
+powers of two again, always ending at the maximum
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.
+With the default <code>max_num_batched_tokens</code> of 8192 that gives
+21 buckets: 1, 2, 4 … 256, 512, 768 … 2048, 2560 … 4096, 8192. This
+matches the 21-profile progress bars in vLLM tuning logs
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>]</sup>.
+When speculative decoding is on, vLLM widens the grid so it covers the
+draft model’s largest batch too
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.</p>
+<p>The integration is deliberately global. A 2025 proposal to run the
+warmup pass only when a kernel registered itself as needing tuning was
+closed unmerged. Its author’s point was that running a full max-token
+forward pass whenever FlashInfer is installed on Hopper or newer costs
+startup time. An NVIDIA reviewer replied that the registration design is
+brittle: one missed registration means a silent slowdown, not an error
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/25016">13</a>]</sup>.
+The current code keeps the broad gate and offers opt-outs instead. A
+<code>KernelConfig.enable_flashinfer_autotune</code> flag was added in
+February 2026
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/34006">14</a>]</sup>.
+Its docstring now reads “Benchmark FlashInfer kernel implementations
+during warmup and use the fastest” and adds that tuning is on by default
+except at <code>-O0</code> and can be disabled for faster startup
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/config/kernel.py">15</a>]</sup>.</p>
+<h2 id="when-autotuning-runs-in-vllms-startup-lifecycle">3. When
+Autotuning Runs in vLLM’s Startup Lifecycle</h2>
+<p>The worker’s <code>_compile_or_warm_up_model()</code> runs these
+phases in order [16]:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Order</th>
+<th>Phase</th>
+<th>Relation to autotuning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>determine_available_memory()</code> profile run</td>
+<td>Before tuning. Sizes the KV cache without the tuning peak</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>initialize_from_config()</code></td>
+<td>KV cache allocated, so tuning runs in whatever memory is left</td>
+</tr>
+<tr>
+<td>3</td>
+<td>torch.compile warmup sizes</td>
+<td>Compiled graphs exist before tuning</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>kernel_warmup()</code> →
+<code>flashinfer_autotune()</code></td>
+<td><strong>The tuning pass</strong></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>warmup_kernels()</code> and extensible-KV sizing</td>
+<td>Run with tuned tactics</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>capture_model()</code></td>
+<td>CUDA graphs capture the tuned tactics</td>
+</tr>
+</tbody>
+</table>
+<p>The code comment at step 4 states the intent: “Warmup and tune the
+kernels used during model execution before cuda graph capture”
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu_worker.py">16</a>]</sup>.
+The order matters for two reasons.</p>
+<p><strong>Tuning must finish before capture.</strong> FlashInfer
+refuses to profile inside a CUDA graph capture, since profiling
+synchronizes the stream and may capture its own graph. A capture is
+lookup-only, so any shape that missed tuning is baked into the graph
+with the fallback tactic
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>,
+<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>. vLLM
+has fixed several such gaps. One example is deferred-MoE-finalize decode
+kernels that the max-token pass never reached. On a 2×4 GB300 Kimi-K3
+test, adding bounded passes for them cut fallback-tactic log lines for
+<code>trtllm_fp4_block_scale_moe</code> from 128 to 0
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/55377">17</a>]</sup>.
+The same PR shows the tension. An earlier attempt that added a second
+full-model pass raised engine init from 999.25 s to 1281.57 s. A
+reviewer objected, “We don’t want to incur extra engine startup time.”
+The merged design reuses the max-token pass’s cache entries instead
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/55377">17</a>]</sup>.</p>
+<p><strong>Tuning runs after the KV cache is allocated.</strong>
+Profiling many tactics allocates scratch tensors. At high
+<code>gpu_memory_utilization</code>, little memory is left. A proposed
+fix moved tuning into <code>determine_available_memory()</code>, before
+KV allocation. On an RTX PRO 6000 Blackwell running Qwen3-32B-NVFP4 at
+0.95 utilization, it cut OOM fallbacks from 64 to 0. With the same KV
+cache size, throughput rose about 3% (172.2 → 177.3 tok/s). It was
+closed by the stale bot without merging
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/40887">18</a>]</sup>.
+Instead, vLLM keeps tuning’s peak out of the KV-cache sizing math.
+<code>_outside_kv_cache_transient_window</code> records the peak before
+tuning and resets it afterward
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.
+On an RTX 5090 this raised KV-cache capacity from 1.51 to 3.56 GiB for
+an extensible KV cache
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/66197">19</a>]</sup>.</p>
+<p><strong>Buckets at tuning versus serving.</strong> The
+<code>tuning_buckets</code> and <code>round_up</code> overrides apply
+only inside the <code>autotune()</code> context. Once serving starts,
+each op maps runtime sizes with its own mapper again
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup>.
+That has caused two bugs. First, warmup originally floored M to a
+bucket. A speculative-decode draft at M=24 then picked a tactic tuned
+for M=16. On SM100 CuTe-DSL kernels such a tactic is valid only up to
+the tuned size, so the draft crashed with “Invalid MXFP8 split-K tactic”
+on GB300
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/5450">20</a>,
+<a href="https://github.com/vllm-project/vllm/pull/58165">21</a>]</sup>.
+The one-line fix was <code>round_up=True</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/58165">21</a>]</sup>.
+Second, an open PR reports that hybrid buckets stored at tuning time can
+be missed at serving time. For example, with
+<code>--max-num-batched-tokens 6144</code> the winner is stored under
+6144, but serving maps M=6000 to 8192 and falls back to tactic
+<code>-1</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/73588">22</a>]</sup>.</p>
+<h2 id="which-kernels-get-tuned">4. Which Kernels Get Tuned</h2>
+<p>vLLM tunes whatever FlashInfer ops the model’s forward pass reaches
+through <code>choose_one</code>. So the tuned set depends on the model’s
+MoE, linear and attention backends, not on a vLLM-side list. Ops that
+appear in the source, PRs and logs include:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Family</th>
+<th>Example op names</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TRT-LLM-Gen fused MoE</td>
+<td><code>flashinfer::trtllm_fp4_block_scale_moe</code>,
+<code>trtllm_fp8_block_scale_moe</code>,
+<code>trtllm_fp8_per_tensor_scale_moe</code>,
+<code>trtllm_bf16_moe</code>,
+<code>trtllm_mxint4_block_scale_moe</code></td>
+<td>Tactics include <code>tile_tokens_dim</code>, tuned over neighbors
+of the heuristic value since FlashInfer PR #1980
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/1980">23</a>]</sup></td>
+</tr>
+<tr>
+<td>CUTLASS fused MoE</td>
+<td><code>trtllm::fused_moe::gemm1</code>, <code>gemm2</code></td>
+<td>Used by vLLM’s CUTLASS FP4/FP8 MoE backends
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup></td>
+</tr>
+<tr>
+<td>Quantized and dense GEMM</td>
+<td><code>fp4_gemm</code> (<code>mm_fp4</code>), <code>fp8_gemm</code>,
+<code>mxfp8_gemm</code>, <code>bf16_gemm</code></td>
+<td><code>fp4_gemm</code> covers cuDNN, CUTLASS, TRT-LLM and CuTe-DSL
+backends under one name
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>,
+<a href="https://github.com/flashinfer-ai/flashinfer/pull/3396">4</a>]</sup></td>
+</tr>
+<tr>
+<td>Attention decode</td>
+<td><code>trtllm_batch_decode_mla</code></td>
+<td>Skipped by default with an extensible KV cache
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup></td>
+</tr>
+<tr>
+<td>SM120/121 (RTX Blackwell)</td>
+<td><code>cute_dsl_sm12x_*</code> MoE ops</td>
+<td>Consumer and workstation Blackwell paths
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup></td>
+</tr>
+<tr>
+<td>Not tuned: sampling and LM head</td>
+<td><code>flashinfer.sampling</code> top-k/top-p kernels; the LM-head
+GEMM</td>
+<td>Sampling kernels never call the autotuner
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/sampling.py">24</a>]</sup>.
+The tuning pass runs only the model backbone, not
+<code>compute_logits</code>, so an FP8 LM-head GEMM is not tuned today.
+An open PR adds a dummy sampler run inside the tuning context
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/67682">25</a>]</sup></td>
+</tr>
+</tbody>
+</table>
+<p>Two practical details follow from the op-level design. First,
+<strong>tuned shapes must match serving shapes</strong>, including
+tensor layout. One bug flattened an NVFP4 MoE input’s scale tensor,
+which broke the tuner’s assumption that dimension 0 is the token count.
+Every call then missed the cache and logged “Using fallback tactic”
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/35088">26</a>]</sup>.</p>
+<p>Second, <strong>some ops are too expensive to tune</strong>. CuTe-DSL
+<code>mm_fp4</code> JIT-compiles a fresh kernel for every candidate
+tactic, “adding 7+ minutes to warmup,” while its fallback is already an
+analytical heuristic. Since July 2026 vLLM skips <code>fp4_gemm</code>
+by default whenever the CuTe-DSL NVFP4 linear kernel is selected
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>]</sup>.
+The same cost had already shown up in SGLang, where DeepSeek-V3.2-NVFP4
+at TP4 spent over five minutes on <code>mm_fp4</code> CuTe-DSL tuning
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/3295">27</a>]</sup>.</p>
+<h2 id="flags-environment-variables-and-tactic-caching">5. Flags,
+Environment Variables, and Tactic Caching</h2>
+<p><strong>Controls.</strong> The documented knobs, as of vLLM main in
+December 2026:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Control</th>
+<th>Default</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--enable-flashinfer-autotune</code> /
+<code>--disable-flashinfer-autotune</code>
+(<code>KernelConfig.enable_flashinfer_autotune</code>)</td>
+<td>On at <code>-O1</code>, <code>-O2</code>, <code>-O3</code>; off at
+<code>-O0</code></td>
+<td>Turns the whole warmup tuning pass on or off
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/config/kernel.py">15</a>,
+<a href="https://docs.vllm.ai/en/latest/design/optimization_levels/">28</a>]</sup>.
+Older releases spell the negative form
+<code>--no-enable-flashinfer-autotune</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/34006">14</a>,
+<a href="https://arxiv.org/abs/2611.20289">29</a>]</sup></td>
+</tr>
+<tr>
+<td><code>-O0</code></td>
+<td>—</td>
+<td>“Startup as fast as possible - no autotuning, no compilation, and no
+cudagraphs”
+<sup>[<a href="https://docs.vllm.ai/en/latest/design/optimization_levels/">28</a>]</sup></td>
+</tr>
+<tr>
+<td><code>VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS</code></td>
+<td>Unset: auto-skips CuTe-DSL <code>fp4_gemm</code></td>
+<td>Comma-separated op names that use tactic <code>-1</code>. An empty
+string forces full tuning
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>,
+<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup></td>
+</tr>
+<tr>
+<td><code>VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR</code></td>
+<td>Managed: <code>~/.cache/flashinfer/autotune/</code>. Legacy:
+<code>$VLLM_CACHE_ROOT/flashinfer_autotune_cache/…</code></td>
+<td>Moves the persisted results for both cache APIs
+<sup>[<a href="https://docs.vllm.ai/en/latest/usage/security/">30</a>]</sup></td>
+</tr>
+<tr>
+<td><code>enable_flashinfer_mm_encoder_autotune</code></td>
+<td>Off</td>
+<td>Also tunes multimodal encoders and projectors. Needs Model Runner V2
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/config/kernel.py">15</a>]</sup></td>
+</tr>
+<tr>
+<td><code>FLASHINFER_AUTOTUNE_TIMER</code> (FlashInfer)</td>
+<td>Auto-detected</td>
+<td>Forces <code>globaltimer</code> or <code>cuda_event</code> timing
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup></td>
+</tr>
+</tbody>
+</table>
+<p>vLLM’s own docs list <code>--disable-flashinfer-autotune</code> as
+the targeted fix for “Startup Time Too Long”. The reason is that it
+skips only FlashInfer tuning and leaves compilation and CUDA graphs in
+place
+<sup>[<a href="https://docs.vllm.ai/en/latest/design/optimization_levels/">28</a>]</sup>.</p>
+<p><strong>Persistence, legacy path.</strong> Before May 2026 every
+start re-ran the sweep. vLLM PR #42537 added a JSON cache under
+<code>$VLLM_CACHE_ROOT/flashinfer_autotune_cache/&lt;flashinfer-version&gt;/&lt;arch&gt;/&lt;hash&gt;/</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42537">31</a>]</sup>.
+Today the directory is
+<code>flashinfer_autotune_cache_hash(runner)</code>, a hash of vLLM’s
+compile factors. It leaves out the vLLM version and normalizes away
+settings that do not change kernel selection, such as EPLB tuning knobs
+and Mamba block size
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/flashinfer_autotune_cache.py">32</a>]</sup>.
+The version exclusion followed a report that every pull from main forced
+a full retune. On Kimi-K3 at TP8 one FP4 MoE op was taking about 43 s
+per profile, roughly 15 minutes for that op alone
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/54794">33</a>]</sup>.</p>
+<p><strong>Making the cache distributed-safe.</strong> The per-rank file
+layout came from a deadlock. In May 2026 vLLM made tuning rank-0-only
+and broadcast the chosen tactics
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42857">34</a>]</sup>,
+and cached one shared file
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42537">31</a>]</sup>.
+But FlashInfer keys MoE entries by TP/EP rank. On restart, only rank 0
+got cache hits. A hit skips the per-tactic all-reduce the other ranks
+were blocked in, so startup hung. On 8×H100 TP8+EP8 the container
+restarted 18 times, while a fresh tune took 1 s and the full engine init
+20 s
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/57635">35</a>,
+<a href="https://github.com/vllm-project/vllm/issues/57423">36</a>]</sup>.
+The October 2026 fix has every rank write
+<code>autotune_configs_dp{dp}_rank{rank}.json</code>. A rank loads its
+file only if all ranks in the tuning group have a matching one. A single
+<code>all_gather_object</code> on FlashInfer’s metadata and entry count
+checks this. Otherwise the whole group tunes again together
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/57635">35</a>,
+<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.</p>
+<p><strong>Persistence, managed path.</strong> vLLM PR #55671 moved
+warmup to FlashInfer’s <code>autotune_v2</code> managed store, but only
+for single-rank, single-node, PP=1, non-elastic deployments
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/55671">37</a>,
+<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/flashinfer_autotune_cache.py">32</a>]</sup>.
+Multi-rank jobs stay on the legacy per-rank files until vLLM pins a
+FlashInfer release with PR #6185. That PR coordinates cache hits so that
+only a group where every rank hits skips profiling
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/6185">38</a>,
+<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/flashinfer_autotune_cache.py">32</a>]</sup>.</p>
+<p><strong>Tuning ahead of time.</strong> The weight-cache preload
+daemon can run the tuning pass before any engine starts. The docs note
+that otherwise, on a large MoE model, the pass “dominates what is left
+of the startup time once the weights come from the daemon”
+<sup>[<a href="https://docs.vllm.ai/en/latest/features/preload/">39</a>]</sup>.
+The daemon builds a throwaway runner, runs
+<code>flashinfer_autotune(runner, skip_attn=True)</code> and publishes
+each rank’s table to disk or shared stores. A later engine with the same
+config hash loads the table and skips profiling
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/60085">40</a>,
+<a href="https://github.com/vllm-project/vllm/blob/main/vllm/preload/warmup_cache/flashinfer_autotune.py">41</a>]</sup>.</p>
+<p><strong>One caveat applies to every cached path.</strong> A cache key
+must capture every kernel parameter that changes behavior. FlashInfer
+once collided two runner variants that differed only in
+<code>use_8x4_sf_layout</code>, and reloading that cache failed with
+“Invalid sf layout”
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3367">42</a>]</sup>.</p>
+<h2 id="cost-benefit-and-blackwell-specifics">6. Cost, Benefit, and
+Blackwell Specifics</h2>
+<p><strong>Startup cost</strong> depends on the op mix:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Setup</th>
+<th>Measured tuning cost</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>B300, Qwen3.5-35B-A3B-NVFP4, CuTe-DSL <code>fp4_gemm</code>
+tuned</td>
+<td><code>fp4_gemm</code> 6 min 26 s (18.4 s/profile) + MoE 1 min. Total
+about 6 min 40 s</td>
+<td><sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>]</sup></td>
+</tr>
+<tr>
+<td>Same, <code>fp4_gemm</code> skipped</td>
+<td>MoE only, 21 profiles in 1 min</td>
+<td><sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>]</sup></td>
+</tr>
+<tr>
+<td>Kimi-K3, TP8, FP4 MoE</td>
+<td>About 43 s per profile, about 15 min for one op</td>
+<td><sup>[<a href="https://github.com/vllm-project/vllm/pull/54794">33</a>]</sup></td>
+</tr>
+<tr>
+<td>Kimi-K3 B12, second full autotune pass</td>
+<td>Engine init +282 s</td>
+<td><sup>[<a href="https://github.com/vllm-project/vllm/pull/55377">17</a>]</sup></td>
+</tr>
+<tr>
+<td>8×H100 TP8+EP8 FP8 MoE, cold cache</td>
+<td>1 s tuning (42 configs), 20 s engine init</td>
+<td><sup>[<a href="https://github.com/vllm-project/vllm/pull/57635">35</a>]</sup></td>
+</tr>
+</tbody>
+</table>
+<p>The spread is about three orders of magnitude. Small FP8 configs tune
+in seconds. FP4 MoE ops on very large models take minutes per op. A
+JIT-compiling backend such as CuTe-DSL multiplies the cost by every
+tactic it compiles.</p>
+<p><strong>Throughput benefit</strong> is the weakest-measured part of
+the topic. No PR or doc cited here runs a controlled
+tuned-versus-heuristic benchmark on a standard workload. The evidence is
+incidental:</p>
+<ul>
+<li>vLLM turned autotune off by default in May 2026 over a correctness
+bug. Afterward, a user reported Nemotron-3-Super-120B NVFP4 on a
+two-node DGX Spark falling from about 26 to 18 tok/s, <strong>about 30%
+lower</strong>. <code>--enable-flashinfer-autotune</code> restored it
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/41524">43</a>]</sup>.</li>
+<li>The re-enable PR quotes a downstream NVIDIA bug citing <strong>6–50%
+FP8 GEMM throughput regressions</strong> across platforms with tuning
+off
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42857">34</a>]</sup>.</li>
+<li>On a GB10 cluster, skipping <code>mxfp8_gemm</code> tuning gave
+<strong>9.0 tok/s against 14.4–14.5 tok/s</strong> with full tuning
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/52292">44</a>]</sup>.</li>
+</ul>
+<p>Against that, some fallbacks cost nothing. In one Kimi-K3 case the
+tuned and fallback paths launched the same two kernels
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/55377">17</a>]</sup>.
+In a Llama-4-Scout NVFP4 fix, serving throughput did not change once the
+cache misses were gone
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/35088">26</a>]</sup>.
+Tuning matters most for FP8/FP4 GEMMs and MoE on Blackwell, where
+heuristics can be far off. For any one deployment, the gain has to be
+measured.</p>
+<p><strong>Correctness is a cost too.</strong> In April and May 2026,
+autotuned FP4 MoE on DeepSeek-V4 produced inf or 1e19 outputs. Tactics
+with <code>clusterDimZ=2</code> computed wrong results, and nothing
+stopped the autotuner from selecting them
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/3197">45</a>]</sup>.
+vLLM disabled autotuning by default at <code>-O1</code> and
+<code>-O2</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/41524">43</a>]</sup>.
+FlashInfer then filtered those tactics and added per-tactic correctness
+tests; the new test had failed 3 of 5 cases before the fix
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/pull/3227">46</a>]</sup>.
+Autotuning came back on by default in vLLM PR #42857
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42857">34</a>]</sup>.
+The tuner picks by speed alone and trusts every enumerated tactic to be
+correct.</p>
+<p><strong>Blackwell specifics.</strong> Most tuned ops are Blackwell
+kernels: TRT-LLM-Gen MoE, NVFP4/MXFP8 GEMMs and CuTe-DSL kernels on
+SM100/SM103 and SM120/121
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>,
+<a href="https://vllm.ai/blog/2025-10-09-blackwell-inferencemax">11</a>]</sup>.
+Three problems are specific to it:</p>
+<ol type="1">
+<li><strong>SM100 CuTe-DSL GEMM tactics</strong> are valid only up to
+the M they were tuned for, which is why rounding direction is a crash
+risk, not just a performance one
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/5450">20</a>,
+<a href="https://github.com/vllm-project/vllm/pull/58165">21</a>]</sup>.</li>
+<li><strong>On GB300 (SM103)</strong>, a FlashInfer 0.6.12
+<code>trtllm_fp4_block_scale_moe</code> tuning sweep hit illegal memory
+accesses (fixed in 0.6.14). Logging PRs cite sweeps of 70 minutes to
+over 2 hours on that platform
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/42857">34</a>,
+<a href="https://github.com/vllm-project/vllm/pull/72516">47</a>]</sup>.</li>
+<li>The FlashInfer docs’ cache-metadata example records the GPU as
+“NVIDIA B200”, because a cache file only transfers between identical GPU
+models and library versions
+<sup>[<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>.</li>
+</ol>
+<h2 id="known-issues-and-practical-guidance">7. Known Issues and
+Practical Guidance</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Issue</th>
+<th>Symptom</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Eager mode + DP/TP</td>
+<td><code>AssertionError: Empty tuning buckets are not allowed</code> at
+startup. vLLM passed the CUDA-graph max capture size, which is 0 under
+<code>--enforce-eager</code></td>
+<td>Stopgap skip, then fixed with <code>max(max_capture_size, 1)</code>
+in Nov 2025
+<sup>[<a href="https://github.com/vllm-project/vllm/issues/27751">48</a>,
+<a href="https://github.com/vllm-project/vllm/pull/27762">49</a>,
+<a href="https://github.com/vllm-project/vllm/pull/27904">50</a>]</sup></td>
+</tr>
+<tr>
+<td>Divergent tactics across TP ranks</td>
+<td>NCCL symmetric-memory deadlock</td>
+<td>Fixed by cross-rank timing average
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/issues/3186">7</a>,
+<a href="https://github.com/flashinfer-ai/flashinfer/pull/3187">5</a>]</sup></td>
+</tr>
+<tr>
+<td>Rank-0-only cache hits</td>
+<td>Engine hangs at startup until timeout on restart</td>
+<td>Fixed by per-rank files with a group-wide hit check, Oct 2026
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/57635">35</a>]</sup></td>
+</tr>
+<tr>
+<td>Multi-node sync without GPUDirect RDMA</td>
+<td>Synchronized tuning deadlocks TP×PP startup on GB10 clusters</td>
+<td>Open opt-out PR adds
+<code>VLLM_FLASHINFER_AUTOTUNE_DISTRIBUTED_SYNC=0</code>
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/52292">44</a>,
+<a href="https://github.com/vllm-project/vllm/issues/52291">51</a>]</sup>.
+A 2026 benchmarking study disabled tuning on all runs to avoid it
+<sup>[<a href="https://arxiv.org/abs/2611.20289">29</a>]</sup></td>
+</tr>
+<tr>
+<td>OOM during tuning</td>
+<td><code>[Autotuner]: OOM detected, falling back to default tactic</code></td>
+<td>Non-fatal. Lower <code>--max-num-batched-tokens</code> or memory
+utilization
+<sup>[<a href="https://discuss.vllm.ai/t/getting-flashinfer-jit-autotuner-oom-detected/2565">52</a>,
+<a href="https://github.com/vllm-project/vllm/pull/40887">18</a>]</sup></td>
+</tr>
+<tr>
+<td>Bucket mismatch, tuning vs serving</td>
+<td>Silent fallback for off-grid token counts</td>
+<td>Open PR
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/73588">22</a>]</sup></td>
+</tr>
+<tr>
+<td>No timeout, slow sweeps</td>
+<td>Multi-minute to multi-hour startups. No per-pass duration
+logging</td>
+<td>Open logging PR
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/72516">47</a>]</sup></td>
+</tr>
+</tbody>
+</table>
+<p>Practical guidance follows from the mechanism:</p>
+<ol type="1">
+<li><strong>Leave it on for production on Hopper and Blackwell,</strong>
+especially for FP8/FP4 MoE models. Turn it off
+(<code>--disable-flashinfer-autotune</code> or <code>-O0</code>) for
+development loops and multi-node clusters that hit sync deadlocks
+<sup>[<a href="https://docs.vllm.ai/en/latest/design/optimization_levels/">28</a>,
+<a href="https://arxiv.org/abs/2611.20289">29</a>]</sup>.</li>
+<li><strong>Watch the logs.</strong> A line starting
+<code>Running FlashInfer autotune with</code> shows the token count and
+bucket grid
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>]</sup>.
+A warning starting <code>[AutoTuner]: No tuned config covers</code>
+means a serving shape fell outside the tuned range and ran the fallback
+tactic
+<sup>[<a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">2</a>]</sup>.
+<code>OOM detected</code> means some buckets went untuned
+<sup>[<a href="https://discuss.vllm.ai/t/getting-flashinfer-jit-autotuner-oom-detected/2565">52</a>]</sup>.</li>
+<li><strong>Persist the cache across restarts.</strong> Point
+<code>VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR</code> at a volume that
+survives container restarts
+<sup>[<a href="https://docs.vllm.ai/en/latest/usage/security/">30</a>]</sup>.
+The cache is reused only when the vLLM config hash,
+FlashInfer/CUDA/cuBLAS/cuDNN versions and GPU model all match
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/flashinfer_autotune_cache.py">32</a>,
+<a href="https://docs.flashinfer.ai/autotuning.html">1</a>]</sup>. For
+fleets, the preload daemon tunes once per GPU instead of once per
+restart
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/60085">40</a>]</sup>.</li>
+<li><strong>Size the token budget deliberately.</strong>
+<code>max_num_batched_tokens</code> sets the largest tuned bucket, and
+with it both tuning time and peak memory
+<sup>[<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">10</a>,
+<a href="https://discuss.vllm.ai/t/getting-flashinfer-jit-autotuner-oom-detected/2565">52</a>]</sup>.</li>
+<li><strong>Skip the expensive ops when startup matters more than peak
+speed.</strong>
+<code>VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS=fp4_gemm,...</code> keeps MoE
+tuning but drops the JIT-heavy GEMM sweeps
+<sup>[<a href="https://github.com/vllm-project/vllm/pull/48268">12</a>]</sup>.</li>
+</ol>
+<h2 class="unlisted" id="sources">Sources</h2>
+<ol type="1">
+<li><a href="https://docs.flashinfer.ai/autotuning.html">Autotuning,
+FlashInfer 0.7.7 documentation</a><span
+class="dom">docs.flashinfer.ai</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotuner/autotuner.py">flashinfer/autotuner/autotuner.py
+(FlashInfer main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/2958">Add
+custom tuning buckets and rounding direction to autotune(), FlashInfer
+PR #2958</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/3396">feat(autotuner):
+enable per-op autotune bypass for faster framework warmup, FlashInfer PR
+#3396</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/3187">Add
+set_autotune_process_group to synchronize tactic choice across ranks,
+FlashInfer PR #3187</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/3861">feat(autotuner):
+Autotuner v2 (autotune_v2), managed persistence and deployment-matched
+measurement, FlashInfer PR #3861</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/issues/3186">AutoTuner.choose_one
+picks divergent tactics per rank under TP, deadlocking NCCL symmetric
+memory, FlashInfer issue #3186</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/autotune_cache.py">flashinfer/autotune_cache.py,
+managed autotune store (FlashInfer main)</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/blob/main/docs/design_docs/autotuner_v2.md">Autotuner
+v2 design doc (docs/design_docs/autotuner_v2.md)</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/kernel_warmup.py">vllm/model_executor/warmup/kernel_warmup.py
+(vLLM main)</a><span class="dom">github.com</span></li>
+<li><a href="https://vllm.ai/blog/2025-10-09-blackwell-inferencemax">SemiAnalysis
+InferenceMAX: vLLM and NVIDIA Accelerate Blackwell Inference, vLLM
+Blog</a><span class="dom">vllm.ai</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/48268">Add
+VLLM_FLASHINFER_AUTOTUNE_SKIP_OPS and skip CuTeDSL fp4_gemm autotuning
+by default, vLLM PR #48268</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/25016">[UX] Only
+perform FlashInfer autotuning if needed by kernels, vLLM PR
+#25016</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/34006">[Kernel]
+Add KernelConfig flag to enable/disable FlashInfer autotune, vLLM PR
+#34006</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/main/vllm/config/kernel.py">vllm/config/kernel.py
+(vLLM main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu_worker.py">vllm/v1/worker/gpu_worker.py
+(vLLM main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/55377">[Bugfix]
+Autotune FlashInfer deferred MoE decode kernels before CUDA graph
+capture, vLLM PR #55377</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/40887">[Bugfix]
+Run FlashInfer autotuning before KV cache allocation, vLLM PR
+#40887</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/66197">[Bugfix]
+Exclude FlashInfer autotune peak from KV cache sizing, vLLM PR
+#66197</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/issues/5450">Autotuner
+tuning_buckets override maps runtime M down while SM100 cute-dsl tactics
+are only valid up to the tuned M, FlashInfer issue #5450</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/58165">[Bugfix]
+Fix FlashInfer warmup crash: autotune(tuning_buckets=…) must round M up,
+not down, vLLM PR #58165</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/73588">[Bugfix][Kernel]
+Keep FlashInfer autotune keys consistent between tuning and serving,
+vLLM PR #73588</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/1980">feat:
+autotune tile_tokens_dim in trtllm-gen MOE, FlashInfer PR #1980</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/blob/main/flashinfer/sampling.py">flashinfer/sampling.py
+(FlashInfer main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/67682">[Bug][Perf]
+Run _dummy_sampler_run during flashinfer_autotune for LM-head GEMM, vLLM
+PR #67682</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/35088">Fix
+fallback to default tactic (flashinfer autotuner) with
+trtllm_fp4_block_scale_moe, vLLM PR #35088</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/issues/3295">The
+autotune speed of mm_fp4 with backend=cute-dsl is slow, FlashInfer issue
+#3295</a><span class="dom">github.com</span></li>
+<li><a href="https://docs.vllm.ai/en/latest/design/optimization_levels/">Optimization
+Levels, vLLM documentation</a><span class="dom">docs.vllm.ai</span></li>
+<li><a href="https://arxiv.org/abs/2611.20289">Benchmarking LLM
+Inference on Desktop-Scale NVIDIA Grace Blackwell Clusters,
+arXiv:2611.20289</a><span class="dom">arxiv.org</span></li>
+<li><a href="https://docs.vllm.ai/en/latest/usage/security/">Security,
+vLLM documentation</a><span class="dom">docs.vllm.ai</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/42537">[UX] Add a
+persistent cache for FlashInfer autotuning, vLLM PR #42537</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/warmup/flashinfer_autotune_cache.py">vllm/model_executor/warmup/flashinfer_autotune_cache.py
+(vLLM main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/54794">[Feature]
+Avoid flashinfer autotune each time when vllm source change, vLLM PR
+#54794</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/42857">[Perf]
+Re-enable flashinfer autotune by default and cleanup, vLLM PR
+#42857</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/57635">[Bugfix]
+Persist FlashInfer autotune cache per rank to fix the rank-0-only
+cache-hit deadlock, vLLM PR #57635</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/issues/57423">[Bug]:
+FlashInfer autotune config cache hits only on rank 0, deadlocking the
+engine launch, vLLM issue #57423</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/55671">[FlashInfer]
+Migrate autotune warmup to flashinfer.autotune_v2 managed cache, vLLM PR
+#55671</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/6185">fix(autotuner):
+coordinate cache hits before distributed profiling, FlashInfer PR
+#6185</a><span class="dom">github.com</span></li>
+<li><a href="https://docs.vllm.ai/en/latest/features/preload/">Preload,
+vLLM documentation</a><span class="dom">docs.vllm.ai</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/60085">[Fast
+Start] Preload the FlashInfer autotune table on the weight cache daemon,
+vLLM PR #60085</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/main/vllm/preload/warmup_cache/flashinfer_autotune.py">vllm/preload/warmup_cache/flashinfer_autotune.py
+(vLLM main)</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/3367">fix(autotuner):
+differentiate file cache entries by runner specific kernel parameters,
+FlashInfer PR #3367</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/41524">Disable
+flashinfer autotune temporarily due to correctness issues, vLLM PR
+#41524</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/52292">[Bugfix]
+Add opt-out for synchronized FlashInfer autotune (multi-node deadlock
+without GPUDirect RDMA), vLLM PR #52292</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/issues/3197">[Bug]
+Incorrect outputs for autotuned FP4 MoE for DSV4, FlashInfer issue
+#3197</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/flashinfer-ai/flashinfer/pull/3227">[Bugfix]
+Fix fused MoE autotuning correctness issues by filtering clusterDimZ,
+FlashInfer PR #3227</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/72516">[Misc] Log
+FlashInfer autotune duration per pass and in total, vLLM PR
+#72516</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/issues/27751">[Bug]:
+Issue with Flashinfer Autotune + DP or TP + Eager-Mode, vLLM issue
+#27751</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/27762">[BugFix]
+Stopgap - Flashinfer Autotuner + GPT-OSS + DP/TP, vLLM PR
+#27762</a><span class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/pull/27904">[BugFix][Performance]
+Restore flashinfer autotuning for all scenarios, vLLM PR #27904</a><span
+class="dom">github.com</span></li>
+<li><a href="https://github.com/vllm-project/vllm/issues/52291">[Bug]:
+Synchronized FlashInfer autotune deadlocks multi-node TP startup on
+hosts without GPUDirect RDMA, vLLM issue #52291</a><span
+class="dom">github.com</span></li>
+<li><a href="https://discuss.vllm.ai/t/getting-flashinfer-jit-autotuner-oom-detected/2565">Getting
+flashinfer.jit: [Autotuner]: OOM detected, vLLM Forums</a><span
+class="dom">discuss.vllm.ai</span></li>
+</ol>
+<div class="tb">
+  <div><span class="k">Title</span><span class="v">How vLLM Autotunes
+FlashInfer Kernels</span></div>
+  <div><span class="k">Reviewed</span><span class="v">2026-12-12</span></div>
+  <div><span class="k">Sources cited</span><span class="v">52</span></div>
+</div>
+</div></div>
+</body>
+</html>
